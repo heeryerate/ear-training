@@ -10,12 +10,17 @@ import {
   getNoteDisplayName,
   keyCenters,
 } from '../data/keyCenters';
+import { getScaleNotes } from '../data/scales';
 import { useUserData } from '../hooks/useUserData';
 import KeySelectionPanel from './KeySelectionPanel';
 import SightReadingPanel from './SightReadingPanel';
 
 type ActiveTab = 'practice' | 'progress' | 'settings';
 type ClefType = 'treble' | 'bass' | 'both';
+type RangeType = 'pentatonic' | 'one-octave' | 'two-octave';
+type AnswerMode = 'singing' | 'typing';
+
+const MELODY_LENGTH = 8;
 
 function SightReadingApp() {
   const [piano, setPiano] = useState<Tone.Sampler | null>(null);
@@ -23,19 +28,32 @@ function SightReadingApp() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>('practice');
 
-  // Key and clef selection
+  // Key, clef, and range selection
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set(['C']));
   const [selectedClef, setSelectedClef] = useState<ClefType>('treble');
+  const [selectedRange, setSelectedRange] = useState<RangeType>('one-octave');
 
-  // Practice state
+  // Practice state — melody-based
   const [isPracticeMode, setIsPracticeMode] = useState(false);
   const [currentKey, setCurrentKey] = useState<string | null>(null);
-  const [currentClef, setCurrentClef] = useState<ClefType>('treble');
-  const [currentNote, setCurrentNote] = useState<string | null>(null);
-  const [showAnswer, setShowAnswer] = useState(false);
+  const [currentMelody, setCurrentMelody] = useState<string[]>([]);
+  // Per-note clef (matters when selectedClef === 'both')
+  const [currentMelodyClefs, setCurrentMelodyClefs] = useState<
+    Array<'treble' | 'bass'>
+  >([]);
   const [score, setScore] = useState(0);
   const [totalAttempts, setTotalAttempts] = useState(0);
   const [feedback, setFeedback] = useState('');
+
+  // Answer mode + per-mode state
+  const [answerMode, setAnswerMode] = useState<AnswerMode>('singing');
+  const [typedAnswer, setTypedAnswer] = useState<string[]>(
+    Array(MELODY_LENGTH).fill('')
+  );
+  const [typingResults, setTypingResults] = useState<Array<boolean | null>>(
+    Array(MELODY_LENGTH).fill(null)
+  );
+  const [typingChecked, setTypingChecked] = useState(false);
 
   // Progress tracking with user data sync
   const { user } = useUser();
@@ -175,89 +193,90 @@ function SightReadingApp() {
     return `${sharpNoteName}${octave}`;
   };
 
-  // Generate a random note based on selected keys and clef
-  const generateRandomNote = (): string => {
-    const selectedKeysArray = Array.from(selectedKeys);
-    if (selectedKeysArray.length === 0) return 'C4';
-
-    const randomKey =
-      selectedKeysArray[Math.floor(Math.random() * selectedKeysArray.length)];
-
-    // For treble clef, use notes from C4 to C6
-    // For bass clef, use notes from C2 to C4
-    // For both, use notes from C2 to C6
-    let minOctave = 2;
-    let maxOctave = 4;
-
-    if (currentClef === 'treble') {
+  // Generate one random note for a given key + clef, honoring selectedRange
+  const generateNoteForClef = (
+    key: string,
+    clef: 'treble' | 'bass'
+  ): string => {
+    let minOctave: number;
+    let maxOctave: number;
+    if (clef === 'treble') {
       minOctave = 4;
-      maxOctave = 6;
-    } else if (currentClef === 'bass') {
-      minOctave = 2;
-      maxOctave = 4;
+      maxOctave = selectedRange === 'two-octave' ? 5 : 4;
     } else {
-      minOctave = 2;
-      maxOctave = 6;
+      minOctave = selectedRange === 'two-octave' ? 2 : 3;
+      maxOctave = 3;
     }
-
-    // Get diatonic notes for the key (already in sharp notation)
-    const diatonicNotes = getDiatonicNotes(randomKey);
+    const notePool =
+      selectedRange === 'pentatonic'
+        ? getScaleNotes(key, 'pentatonic-major')
+        : getDiatonicNotes(key);
     const randomOctave =
       Math.floor(Math.random() * (maxOctave - minOctave + 1)) + minOctave;
-    const randomNote =
-      diatonicNotes[Math.floor(Math.random() * diatonicNotes.length)];
-
-    // Extract note name without octave and add new octave
-    // getDiatonicNotes already returns notes in sharp notation, so this should be safe
+    const randomNote = notePool[Math.floor(Math.random() * notePool.length)];
     const noteName = randomNote.replace(/\d+$/, '');
-    const generatedNote = `${noteName}${randomOctave}`;
-
-    // Ensure the note is in audio format (sharp notation)
-    return convertNoteToAudioFormat(generatedNote);
+    return convertNoteToAudioFormat(`${noteName}${randomOctave}`);
   };
 
-  // Start practice
+  // Build an 8-note melody for the currently-selected key/clef/range
+  const buildMelody = (): {
+    notes: string[];
+    clefs: Array<'treble' | 'bass'>;
+    key: string;
+  } => {
+    const keysArray = Array.from(selectedKeys);
+    if (keysArray.length === 0) return { notes: [], clefs: [], key: 'C' };
+
+    // One key per melody for a coherent phrase
+    const key = keysArray[Math.floor(Math.random() * keysArray.length)];
+    const notes: string[] = [];
+    const clefs: Array<'treble' | 'bass'> = [];
+
+    for (let i = 0; i < MELODY_LENGTH; i++) {
+      const clefForNote: 'treble' | 'bass' =
+        selectedClef === 'both'
+          ? Math.random() < 0.5
+            ? 'treble'
+            : 'bass'
+          : selectedClef;
+      clefs.push(clefForNote);
+      notes.push(generateNoteForClef(key, clefForNote));
+    }
+
+    return { notes, clefs, key };
+  };
+
+  const resetTyping = () => {
+    setTypedAnswer(Array(MELODY_LENGTH).fill(''));
+    setTypingResults(Array(MELODY_LENGTH).fill(null));
+    setTypingChecked(false);
+  };
+
+  // Start practice — generates first melody and starts session timer
   const startPractice = async () => {
     if (selectedKeys.size === 0) return;
-
     await initializeAudio();
+    const { notes, clefs, key } = buildMelody();
+    setCurrentMelody(notes);
+    setCurrentMelodyClefs(clefs);
+    setCurrentKey(key);
     setIsPracticeMode(true);
     setScore(0);
     setTotalAttempts(0);
     setSessionStartTime(Date.now());
-    setShowAnswer(false);
     setFeedback('');
-
-    // Generate first note
-    const clefToUse =
-      selectedClef === 'both'
-        ? Math.random() < 0.5
-          ? 'treble'
-          : 'bass'
-        : selectedClef;
-    setCurrentClef(clefToUse);
-
-    const selectedKeysArray = Array.from(selectedKeys);
-    const randomKey =
-      selectedKeysArray[Math.floor(Math.random() * selectedKeysArray.length)];
-    setCurrentKey(randomKey);
-
-    const note = generateRandomNote();
-    setCurrentNote(note);
+    resetTyping();
   };
 
-  // Stop practice
+  // Stop practice — saves session
   const stopPractice = () => {
     setIsPracticeMode(false);
-    setCurrentNote(null);
-    setShowAnswer(false);
+    setCurrentMelody([]);
+    setCurrentMelodyClefs([]);
     setFeedback('');
+    resetTyping();
+    if (piano) piano.releaseAll();
 
-    if (piano) {
-      piano.releaseAll();
-    }
-
-    // Save session
     if (sessionStartTime) {
       const duration = (Date.now() - sessionStartTime) / 1000;
       setPracticeSessions(prev => [
@@ -275,95 +294,85 @@ function SightReadingApp() {
     }
   };
 
-  // Handle answer selection
-  const handleAnswerSelection = (selectedNote: string) => {
-    if (!currentNote || !currentKey) return;
-
-    setTotalAttempts(prev => prev + 1);
-    const isCorrect = selectedNote === currentNote;
-
-    if (isCorrect) {
-      setScore(prev => prev + 1);
-      setFeedback('✅ Correct!');
-    } else {
-      setFeedback(
-        `❌ Incorrect. The note is ${getNoteDisplayName(currentNote, currentKey)}`
-      );
-    }
-
-    setShowAnswer(true);
-
-    // Play the correct note
-    if (piano && isSamplerLoaded) {
-      try {
-        const audioNote = convertNoteToAudioFormat(currentNote);
-        piano.triggerAttackRelease(audioNote, '1n');
-      } catch (error) {
-        console.error('Error playing note:', error);
-      }
-    } else if (piano && !isSamplerLoaded) {
-      // If sampler isn't loaded yet, wait a bit and try again
-      setTimeout(() => {
-        if (piano && currentNote && isSamplerLoaded) {
-          try {
-            const audioNote = convertNoteToAudioFormat(currentNote);
-            piano.triggerAttackRelease(audioNote, '1n');
-          } catch (retryError) {
-            console.error('Error playing note on retry:', retryError);
-          }
-        }
-      }, 200);
-    }
-
-    // Move to next note after a delay
-    setTimeout(() => {
-      setShowAnswer(false);
-      setFeedback('');
-
-      // Generate next note
-      const clefToUse =
-        selectedClef === 'both'
-          ? Math.random() < 0.5
-            ? 'treble'
-            : 'bass'
-          : selectedClef;
-      setCurrentClef(clefToUse);
-
-      const selectedKeysArray = Array.from(selectedKeys);
-      const randomKey =
-        selectedKeysArray[Math.floor(Math.random() * selectedKeysArray.length)];
-      setCurrentKey(randomKey);
-
-      const note = generateRandomNote();
-      setCurrentNote(note);
-    }, 2000);
+  // Generate the next melody (without ending the session)
+  const nextMelody = () => {
+    const { notes, clefs, key } = buildMelody();
+    setCurrentMelody(notes);
+    setCurrentMelodyClefs(clefs);
+    setCurrentKey(key);
+    setFeedback('');
+    resetTyping();
   };
 
-  // Repeat current note
-  const repeatNote = async () => {
-    if (!currentNote || !piano) return;
-
+  // Play the entire melody sequentially
+  const playMelody = async () => {
+    if (!piano || currentMelody.length === 0 || isPlaying) return;
     await initializeAudio();
-    if (isSamplerLoaded) {
+    if (!isSamplerLoaded) return;
+    setIsPlaying(true);
+    const beatDuration = 0.5; // seconds per note
+    currentMelody.forEach((note, idx) => {
       try {
-        const audioNote = convertNoteToAudioFormat(currentNote);
-        piano.triggerAttackRelease(audioNote, '1n');
+        const audioNote = convertNoteToAudioFormat(note);
+        piano.triggerAttackRelease(
+          audioNote,
+          beatDuration,
+          Tone.now() + idx * beatDuration
+        );
       } catch (error) {
-        console.error('Error playing note:', error);
+        console.error('Error scheduling melody note:', error);
       }
+    });
+    setTimeout(
+      () => setIsPlaying(false),
+      MELODY_LENGTH * beatDuration * 1000 + 100
+    );
+  };
+
+  // Singing-mode self-rating
+  const markSinging = (correct: boolean) => {
+    setTotalAttempts(prev => prev + 1);
+    if (correct) {
+      setScore(prev => prev + 1);
+      setFeedback('✅ Nice work!');
     } else {
-      // If sampler isn't loaded yet, wait a bit and try again
-      setTimeout(() => {
-        if (piano && currentNote && isSamplerLoaded) {
-          try {
-            const audioNote = convertNoteToAudioFormat(currentNote);
-            piano.triggerAttackRelease(audioNote, '1n');
-          } catch (retryError) {
-            console.error('Error playing note on retry:', retryError);
-          }
-        }
-      }, 200);
+      setFeedback('❌ Try again next melody');
     }
+    setTimeout(() => {
+      setFeedback('');
+      nextMelody();
+    }, 1000);
+  };
+
+  // Typing-mode validation
+  const checkTyping = () => {
+    if (!currentKey || currentMelody.length === 0) return;
+    const results = currentMelody.map((note, idx) => {
+      const expected = getNoteDisplayName(note, currentKey)
+        .toLowerCase()
+        .trim();
+      const typed = (typedAnswer[idx] || '').toLowerCase().trim();
+      return expected === typed;
+    });
+    setTypingResults(results);
+    setTypingChecked(true);
+    const allCorrect = results.every(Boolean);
+    setTotalAttempts(prev => prev + 1);
+    if (allCorrect) {
+      setScore(prev => prev + 1);
+      setFeedback('✅ All correct!');
+    } else {
+      const correctCount = results.filter(Boolean).length;
+      setFeedback(`${correctCount}/${MELODY_LENGTH} correct`);
+    }
+  };
+
+  const updateTypedAnswer = (idx: number, value: string) => {
+    setTypedAnswer(prev => {
+      const next = [...prev];
+      next[idx] = value;
+      return next;
+    });
   };
 
   // Reset score
@@ -422,6 +431,33 @@ function SightReadingApp() {
                 disabled={isPracticeMode}
               />
 
+              <div className="range-selection-panel">
+                <h2>🎯 Range Selection</h2>
+                <div className="range-buttons">
+                  <button
+                    className={`range-button ${selectedRange === 'pentatonic' ? 'selected' : ''}`}
+                    onClick={() => setSelectedRange('pentatonic')}
+                    disabled={isPracticeMode}
+                  >
+                    Pentatonic
+                  </button>
+                  <button
+                    className={`range-button ${selectedRange === 'one-octave' ? 'selected' : ''}`}
+                    onClick={() => setSelectedRange('one-octave')}
+                    disabled={isPracticeMode}
+                  >
+                    One Octave
+                  </button>
+                  <button
+                    className={`range-button ${selectedRange === 'two-octave' ? 'selected' : ''}`}
+                    onClick={() => setSelectedRange('two-octave')}
+                    disabled={isPracticeMode}
+                  >
+                    Two Octaves
+                  </button>
+                </div>
+              </div>
+
               <div className="clef-selection-panel">
                 <h2>🎼 Clef Selection</h2>
                 <div className="clef-buttons">
@@ -458,6 +494,33 @@ function SightReadingApp() {
                 disabled={isPracticeMode}
               />
 
+              <div className="range-selection-panel">
+                <h2>🎯 Range Selection</h2>
+                <div className="range-buttons">
+                  <button
+                    className={`range-button ${selectedRange === 'pentatonic' ? 'selected' : ''}`}
+                    onClick={() => setSelectedRange('pentatonic')}
+                    disabled={isPracticeMode}
+                  >
+                    Pentatonic
+                  </button>
+                  <button
+                    className={`range-button ${selectedRange === 'one-octave' ? 'selected' : ''}`}
+                    onClick={() => setSelectedRange('one-octave')}
+                    disabled={isPracticeMode}
+                  >
+                    One Octave
+                  </button>
+                  <button
+                    className={`range-button ${selectedRange === 'two-octave' ? 'selected' : ''}`}
+                    onClick={() => setSelectedRange('two-octave')}
+                    disabled={isPracticeMode}
+                  >
+                    Two Octaves
+                  </button>
+                </div>
+              </div>
+
               <div className="clef-selection-panel">
                 <h2>🎼 Clef Selection</h2>
                 <div className="clef-buttons">
@@ -490,21 +553,27 @@ function SightReadingApp() {
             <div className="right-panel">
               <SightReadingPanel
                 currentKey={currentKey}
-                currentClef={currentClef}
-                currentNote={currentNote}
+                currentMelody={currentMelody}
+                currentMelodyClefs={currentMelodyClefs}
                 isPracticeMode={isPracticeMode}
                 isPlaying={isPlaying}
-                showAnswer={showAnswer}
                 score={score}
                 totalAttempts={totalAttempts}
                 feedback={feedback}
+                answerMode={answerMode}
+                onAnswerModeChange={setAnswerMode}
+                typedAnswer={typedAnswer}
+                typingResults={typingResults}
+                typingChecked={typingChecked}
+                onTypedAnswerChange={updateTypedAnswer}
+                onCheckTyping={checkTyping}
+                onMarkSinging={markSinging}
+                onPlayMelody={playMelody}
+                onNextMelody={nextMelody}
                 onStartPractice={startPractice}
                 onStopPractice={stopPractice}
-                onAnswerSelection={handleAnswerSelection}
-                onRepeatNote={repeatNote}
                 onResetScore={resetScore}
                 selectedKeys={selectedKeys}
-                selectedClef={selectedClef}
               />
             </div>
           </div>
